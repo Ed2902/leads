@@ -1,77 +1,70 @@
-// db.js (ESM)
 import mongoose from 'mongoose'
 
 function buildMongoUri() {
   const {
-    // 1) URI completa (tiene prioridad)
     MONGODB_URI,
-
-    // 2) Formato "Coolify / otro sistema"
     MONGO_URI,
     MONGO_USER,
     MONGO_PASS,
     AUTH_SOURCE,
-
-    // 3) Formato alterno (por si lo usas en otros entornos)
     DB_HOST,
     DB_PORT,
     DB_USER,
     DB_PASS,
-
-    // Nombre de BD
     DB_NAME,
     MONGODB_DB_NAME,
   } = process.env
 
-  const dbName = DB_NAME || MONGODB_DB_NAME
-  const authSource = AUTH_SOURCE
+  const dbName = DB_NAME || MONGODB_DB_NAME || ''
+  // Si AUTH_SOURCE no existe, usamos el mismo dbName como fallback
+  const authSource = AUTH_SOURCE || dbName
 
-  // A) Si ya te llega completa, úsala tal cual
+  // A) Prioridad absoluta a la URI completa
   if (MONGODB_URI) return MONGODB_URI
 
-  // B) Si tienes MONGO_URI (ej: mongodb://<host>:27017)
-  //    construimos la URI final con credenciales y dbName
+  // B) Construcción basada en MONGO_URI (Coolify/Docker)
   if (MONGO_URI) {
-    const base = MONGO_URI.replace(/\/+$/, '') // quitar "/" al final si existe
+    const base = MONGO_URI.replace(/\/+$/, '')
     if (MONGO_USER && MONGO_PASS) {
-      // Convertir mongodb://host:27017 -> mongodb://user:pass@host:27017
       const withAuth = base.replace(
         /^mongodb:\/\//,
-        `mongodb://${encodeURIComponent(MONGO_USER)}:${encodeURIComponent(
-          MONGO_PASS
-        )}@`
+        `mongodb://${encodeURIComponent(MONGO_USER)}:${encodeURIComponent(MONGO_PASS)}@`
       )
-      return dbName
-        ? `${withAuth}/${dbName}?authSource=${encodeURIComponent(authSource)}`
-        : `${withAuth}/?authSource=${encodeURIComponent(authSource)}`
+      const query = authSource
+        ? `?authSource=${encodeURIComponent(authSource)}`
+        : ''
+      return `${withAuth}/${dbName}${query}`
     }
-    // Sin user/pass (no recomendado, pero soportado)
     return dbName ? `${base}/${dbName}` : base
   }
 
-  // C) Compatibilidad: DB_HOST/DB_PORT/DB_USER/DB_PASS
+  // C) Construcción manual clásica
   const host = DB_HOST || '127.0.0.1'
   const port = DB_PORT || '27017'
 
   if (DB_USER && DB_PASS) {
     const user = encodeURIComponent(DB_USER)
     const pass = encodeURIComponent(DB_PASS)
-    return `mongodb://${user}:${pass}@${host}:${port}/${dbName}?authSource=${encodeURIComponent(
-      authSource
-    )}`
+    const query = authSource
+      ? `?authSource=${encodeURIComponent(authSource)}`
+      : ''
+    return `mongodb://${user}:${pass}@${host}:${port}/${dbName}${query}`
   }
 
   return `mongodb://${host}:${port}/${dbName}`
 }
 
 export async function connectDB() {
-  const dbName = process.env.DB_NAME || process.env.MONGODB_DB_NAME
   const uri = buildMongoUri()
+
+  // Debug opcional: quita el comentario si sigues teniendo problemas
+  // console.log('Intentando conectar a:', uri)
 
   mongoose.set('strictQuery', true)
 
+  // Eventos de monitoreo
   mongoose.connection.on('connected', () =>
-    console.log(`✅ MongoDB conectado${dbName ? ` (db ${dbName})` : ''}`)
+    console.log(`✅ MongoDB conectado exitosamente`)
   )
   mongoose.connection.on('error', err =>
     console.error('❌ Error MongoDB:', err.message)
@@ -80,5 +73,12 @@ export async function connectDB() {
     console.log('⚠️  MongoDB desconectado')
   )
 
-  await mongoose.connect(uri, dbName ? { dbName } : undefined)
+  try {
+    // IMPORTANTE: Ya no pasamos { dbName } aquí porque la URI ya lo incluye.
+    // Pasar ambos causa el error 'leads/leads'.
+    await mongoose.connect(uri)
+  } catch (error) {
+    console.error('❌ Fallo crítico en la conexión:', error.message)
+    process.exit(1)
+  }
 }
