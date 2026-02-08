@@ -1,5 +1,9 @@
 import mongoose from 'mongoose'
 
+function maskMongoUri(uri = '') {
+  return uri.replace(/\/\/([^:/]+):([^@]+)@/g, '//***:***@')
+}
+
 function buildMongoUri() {
   const {
     MONGODB_URI,
@@ -16,66 +20,82 @@ function buildMongoUri() {
   } = process.env
 
   const dbName = DB_NAME || MONGODB_DB_NAME || ''
-  // Si AUTH_SOURCE no existe, usamos el mismo dbName como fallback
-  const authSource = AUTH_SOURCE || dbName
+  const authSource = AUTH_SOURCE || dbName || 'admin'
 
-  // A) Prioridad absoluta a la URI completa
+  // A) URI completa (prioridad)
   if (MONGODB_URI) return MONGODB_URI
 
-  // B) Construcción basada en MONGO_URI (Coolify/Docker)
+  // B) Si hay MONGO_URI, puede ser:
+  //  - completa (con user/pass y /db) -> no tocar
+  //  - base (solo host/puerto) -> inyectar user/pass y db si existen
   if (MONGO_URI) {
     const base = MONGO_URI.replace(/\/+$/, '')
-    if (MONGO_USER && MONGO_PASS) {
-      const withAuth = base.replace(
-        /^mongodb:\/\//,
-        `mongodb://${encodeURIComponent(MONGO_USER)}:${encodeURIComponent(MONGO_PASS)}@`
-      )
-      const query = authSource
-        ? `?authSource=${encodeURIComponent(authSource)}`
-        : ''
-      return `${withAuth}/${dbName}${query}`
-    }
-    return dbName ? `${base}/${dbName}` : base
-  }
 
-  // C) Construcción manual clásica
-  const host = DB_HOST || '127.0.0.1'
-  const port = DB_PORT || '27017'
+    // Si ya trae "/algo" después del host, asumimos que ya incluye db y/o query
+    // Ej: mongodb://host:27017/leads?authSource=admin
+    const hasDbPath = new URL(base).pathname && new URL(base).pathname !== '/'
 
-  if (DB_USER && DB_PASS) {
-    const user = encodeURIComponent(DB_USER)
-    const pass = encodeURIComponent(DB_PASS)
+    if (hasDbPath) return base
+
+    const dbPath = dbName ? `/${dbName}` : ''
     const query = authSource
       ? `?authSource=${encodeURIComponent(authSource)}`
       : ''
-    return `mongodb://${user}:${pass}@${host}:${port}/${dbName}${query}`
+
+    // Credenciales desde MONGO_USER/MONGO_PASS (tu caso)
+    if (MONGO_USER && MONGO_PASS) {
+      const user = encodeURIComponent(MONGO_USER)
+      const pass = encodeURIComponent(MONGO_PASS)
+      const hostPart = base.replace(/^mongodb:\/\//, '')
+      return `mongodb://${user}:${pass}@${hostPart}${dbPath}${query}`
+    }
+
+    // Si no hay credenciales, devuelve base + db
+    return `${base}${dbPath}`
   }
 
-  return `mongodb://${host}:${port}/${dbName}`
+  // C) Construcción manual (si no hay MONGO_URI ni MONGODB_URI)
+  const host = DB_HOST || '127.0.0.1'
+  const port = DB_PORT || '27017'
+  const dbPath = dbName ? `/${dbName}` : ''
+
+  // Credenciales: primero DB_USER/DB_PASS, si no, fallback a MONGO_USER/MONGO_PASS
+  const userRaw = DB_USER || MONGO_USER
+  const passRaw = DB_PASS || MONGO_PASS
+
+  if (userRaw && passRaw) {
+    const user = encodeURIComponent(userRaw)
+    const pass = encodeURIComponent(passRaw)
+    const query = authSource
+      ? `?authSource=${encodeURIComponent(authSource)}`
+      : ''
+    return `mongodb://${user}:${pass}@${host}:${port}${dbPath}${query}`
+  }
+
+  return `mongodb://${host}:${port}${dbPath}`
 }
 
 export async function connectDB() {
   const uri = buildMongoUri()
 
-  // Debug opcional: quita el comentario si sigues teniendo problemas
-  // console.log('Intentando conectar a:', uri)
-
   mongoose.set('strictQuery', true)
 
-  // Eventos de monitoreo
-  mongoose.connection.on('connected', () =>
-    console.log(`✅ MongoDB conectado exitosamente`)
-  )
-  mongoose.connection.on('error', err =>
-    console.error('❌ Error MongoDB:', err.message)
-  )
-  mongoose.connection.on('disconnected', () =>
-    console.log('⚠️  MongoDB desconectado')
-  )
+  if (mongoose.connection.listeners('connected').length === 0) {
+    mongoose.connection.on('connected', () =>
+      console.log('✅ MongoDB conectado exitosamente')
+    )
+    mongoose.connection.on('error', err =>
+      console.error('❌ Error MongoDB:', err.message)
+    )
+    mongoose.connection.on('disconnected', () =>
+      console.log('⚠️  MongoDB desconectado')
+    )
+  }
 
   try {
-    // IMPORTANTE: Ya no pasamos { dbName } aquí porque la URI ya lo incluye.
-    // Pasar ambos causa el error 'leads/leads'.
+    // Debug seguro (si lo necesitas)
+    console.log('Intentando conectar a:', maskMongoUri(uri))
+
     await mongoose.connect(uri)
   } catch (error) {
     console.error('❌ Fallo crítico en la conexión:', error.message)
